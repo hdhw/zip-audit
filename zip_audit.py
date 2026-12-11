@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
+import argparse
+import json
 import re
 import stat
+import sys
 import zipfile
 from pathlib import Path
 
@@ -85,3 +88,53 @@ def audit_zip(
         issues.append({"type": "total-size-limit", "size": total_size, "limit": max_total_size})
     return {"ok": not issues, "members": len(members), "files": files, "directories": directories,
             "uncompressed_size": total_size, "compressed_size": compressed_size, "issues": issues}
+
+
+def _nonnegative_integer(text: str) -> int:
+    try:
+        number = int(text, 10)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a nonnegative integer in bytes") from error
+    if number < 0:
+        raise argparse.ArgumentTypeError("expected a nonnegative integer in bytes")
+    return number
+
+
+def _positive_ratio(text: str) -> float:
+    try:
+        number = float(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a positive finite ratio") from error
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive finite ratio")
+    return number
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Inspect ZIP metadata for extraction hazards without extracting anything.")
+    parser.add_argument("archive", help="ZIP archive to inspect, opened read-only")
+    parser.add_argument("--max-total-size", type=_nonnegative_integer, help="maximum total declared uncompressed bytes")
+    parser.add_argument("--max-file-size", type=_nonnegative_integer, help="maximum declared uncompressed bytes per member")
+    parser.add_argument("--max-ratio", type=_positive_ratio, help="maximum uncompressed/compressed ratio per member")
+    parser.add_argument("--json", action="store_true", help="print a structured report")
+    options = parser.parse_args(argv)
+    try:
+        result = audit_zip(options.archive, max_total_size=options.max_total_size,
+                           max_file_size=options.max_file_size, max_ratio=options.max_ratio)
+    except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile) as error:
+        # Some parser errors contain archive bytes. Report only a safe error category.
+        print(f"zip-audit: unable to inspect archive ({type(error).__name__}).", file=sys.stderr)
+        return 2
+    if options.json:
+        print(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+    else:
+        print(f"{result['members']} members; {result['uncompressed_size']} declared uncompressed bytes; "
+              f"{len(result['issues'])} finding(s).")
+        for issue in result["issues"]:
+            member = " " + json.dumps(issue["member"], ensure_ascii=True) if "member" in issue else ""
+            print(f"  {issue['type']}{member}")
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
